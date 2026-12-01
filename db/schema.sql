@@ -424,3 +424,191 @@ create trigger followups_audit after insert or update or delete on public.follow
 drop trigger if exists orders_audit on public.orders;
 create trigger orders_audit after insert or update or delete on public.orders
   for each row execute function public.audit_row_change();
+
+
+-- =====================================================================
+-- 8. GOOGLE SHEET MIRROR (read-only copy kept in Google Drive)
+-- =====================================================================
+-- A Google Apps Script inside the shared Sheet calls the three functions
+-- below with a long secret token. Only the token's SHA-256 hash is stored
+-- here, and it is never readable through the API. With no hash set, every
+-- token is refused. To set or replace the token (this also revokes the old
+-- one):
+--   update public.sync_status set token_hash = '<sha256 hex of the token>' where id = 1;
+--
+-- Signed-out visitors still cannot read any table directly; the only extra
+-- access is through these functions, and only with the token.
+
+create table if not exists public.sync_status (
+  id              smallint primary key default 1 check (id = 1),
+  token_hash      text,         -- never granted to any API role
+  spreadsheet_url text,
+  last_checked_at timestamptz,  -- last time the Sheet checked for changes
+  last_written_at timestamptz,  -- last time the Sheet was rewritten
+  last_audit_id   bigint,       -- newest history entry copied to the Sheet
+  row_counts      jsonb,
+  last_error      text
+);
+insert into public.sync_status (id) values (1) on conflict (id) do nothing;
+
+alter table public.sync_status enable row level security;
+drop policy if exists "sync_status: authenticated read" on public.sync_status;
+create policy "sync_status: authenticated read" on public.sync_status
+  for select to authenticated using (true);
+revoke all on public.sync_status from anon, authenticated;
+-- Column-level grant: token_hash is deliberately left out.
+grant select (id, spreadsheet_url, last_checked_at, last_written_at, last_audit_id, row_counts, last_error)
+  on public.sync_status to authenticated;
+
+create or replace function public.sheet_token_ok(p_token text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(
+    p_token is not null
+    and length(p_token) >= 32
+    and encode(sha256(convert_to(p_token, 'UTF8')), 'hex')
+        = (select token_hash from public.sync_status where id = 1),
+    false);
+$$;
+revoke all on function public.sheet_token_ok(text) from public, anon, authenticated;
+
+-- What has changed? Every change writes an audit_log row, so the newest
+-- audit id is an exact "something changed" signal.
+create or replace function public.sheet_check(p_token text)
+returns json
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.sheet_token_ok(p_token) then
+    raise exception 'invalid sync token' using errcode = '28000';
+  end if;
+  return json_build_object(
+    'audit_id', (select coalesce(max(id), 0) from public.audit_log),
+    'counts', json_build_object(
+      'leads',     (select count(*) from public.leads),
+      'customers', (select count(*) from public.customers),
+      'followups', (select count(*) from public.followups),
+      'orders',    (select count(*) from public.orders),
+      'history',   (select count(*) from public.audit_log)));
+end;
+$$;
+
+-- One page of one sheet: { headers: [...], rows: [[...], ...] }.
+-- Readable names are included next to raw values; IDs come last so a
+-- downloaded copy can be imported back into the CRM.
+create or replace function public.sheet_rows(p_token text, p_sheet text, p_offset int, p_limit int)
+returns json
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_off int := greatest(coalesce(p_offset, 0), 0);
+  v_lim int := least(greatest(coalesce(p_limit, 500), 1), 1000);
+  v_rows json;
+  v_headers json;
+begin
+  if not public.sheet_token_ok(p_token) then
+    raise exception 'invalid sync token' using errcode = '28000';
+  end if;
+
+  if p_sheet = 'leads' then
+    v_headers := json_build_array('Name','Phone','Status','Source','Location','Interested product',
+      'Requirement','Budget','Notes','Created','Last updated','Archived on','Converted on','ID');
+    select json_agg(json_build_array(l.name, l.phone, l.status, l.source, l.location, l.interested_product,
+             l.requirement, l.budget, l.notes, l.created_at, l.updated_at, l.archived_at, l.converted_at, l.id)
+             order by l.created_at, l.id)
+      into v_rows
+      from (select * from public.leads order by created_at, id offset v_off limit v_lim) l;
+
+  elsif p_sheet = 'customers' then
+    v_headers := json_build_array('Name','Phone','Location','Notes','From lead','Created','Last updated','ID','Lead ID');
+    select json_agg(json_build_array(c.name, c.phone, c.location, c.notes, lead.name, c.created_at, c.updated_at,
+             c.id, c.lead_id) order by c.created_at, c.id)
+      into v_rows
+      from (select * from public.customers order by created_at, id offset v_off limit v_lim) c
+      left join public.leads lead on lead.id = c.lead_id;
+
+  elsif p_sheet = 'followups' then
+    v_headers := json_build_array('Due','Status','For','Type','Phone','Note','Completed on','Created','Last updated',
+      'ID','Lead ID','Customer ID');
+    select json_agg(json_build_array(f.scheduled_at, f.status, coalesce(cu.name, le.name),
+             case when f.customer_id is not null then 'Customer' else 'Lead' end,
+             coalesce(cu.phone, le.phone), f.note, f.completed_at, f.created_at, f.updated_at,
+             f.id, f.lead_id, f.customer_id) order by f.created_at, f.id)
+      into v_rows
+      from (select * from public.followups order by created_at, id offset v_off limit v_lim) f
+      left join public.customers cu on cu.id = f.customer_id
+      left join public.leads le on le.id = f.lead_id;
+
+  elsif p_sheet = 'orders' then
+    v_headers := json_build_array('Order date','Customer','Phone','Description','Quantity','Unit','Total','Paid',
+      'Balance','Status','Notes','Created','Last updated','ID','Customer ID','Lead ID');
+    select json_agg(json_build_array(o.order_date, cu.name, cu.phone, o.description, o.quantity, o.unit,
+             o.total_amount, o.amount_paid, o.balance, o.status, o.notes, o.created_at, o.updated_at,
+             o.id, o.customer_id, o.lead_id) order by o.created_at, o.id)
+      into v_rows
+      from (select * from public.orders order by created_at, id offset v_off limit v_lim) o
+      left join public.customers cu on cu.id = o.customer_id;
+
+  elsif p_sheet = 'history' then
+    v_headers := json_build_array('When','Table','Action','Record','Changed fields','Changed by','Before','After',
+      'Record ID','Entry');
+    select json_agg(json_build_array(a.changed_at, a.table_name, a.action,
+             coalesce(a.new_data ->> 'name', a.old_data ->> 'name',
+                      a.new_data ->> 'description', a.old_data ->> 'description',
+                      a.new_data ->> 'note', a.old_data ->> 'note'),
+             array_to_string(a.changed_fields, ', '), a.changed_by_email,
+             a.old_data::text, a.new_data::text, a.record_id, a.id) order by a.id)
+      into v_rows
+      from (select * from public.audit_log order by id offset v_off limit v_lim) a;
+
+  else
+    raise exception 'unknown sheet %', p_sheet using errcode = '22023';
+  end if;
+
+  return json_build_object('headers', v_headers, 'rows', coalesce(v_rows, '[]'::json));
+end;
+$$;
+
+-- The Sheet reports in after every check so the dashboard can show it.
+create or replace function public.sheet_record_sync(
+  p_token text, p_url text, p_audit_id bigint, p_counts json, p_wrote boolean, p_error text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.sheet_token_ok(p_token) then
+    raise exception 'invalid sync token' using errcode = '28000';
+  end if;
+  -- Only ever link the dashboard to a Google Sheet.
+  if p_url is not null and p_url !~ '^https://docs\.google\.com/spreadsheets/d/[A-Za-z0-9_-]+' then
+    raise exception 'not a Google Sheets address' using errcode = '22023';
+  end if;
+  update public.sync_status
+     set last_checked_at = now(),
+         last_written_at = case when p_wrote then now() else last_written_at end,
+         spreadsheet_url = coalesce(p_url, spreadsheet_url),
+         last_audit_id   = coalesce(p_audit_id, last_audit_id),
+         row_counts      = coalesce(p_counts::jsonb, row_counts),
+         last_error      = left(p_error, 500)
+   where id = 1;
+end;
+$$;
+
+revoke all on function public.sheet_check(text) from public, authenticated;
+revoke all on function public.sheet_rows(text, text, int, int) from public, authenticated;
+revoke all on function public.sheet_record_sync(text, text, bigint, json, boolean, text) from public, authenticated;
+grant execute on function public.sheet_check(text) to anon;
+grant execute on function public.sheet_rows(text, text, int, int) to anon;
+grant execute on function public.sheet_record_sync(text, text, bigint, json, boolean, text) to anon;

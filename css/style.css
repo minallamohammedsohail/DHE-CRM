@@ -341,3 +341,10 @@ a.tile:hover { border-color: var(--navy); }
 .history-field { font-weight: 600; }
 .history-old { color: var(--muted); text-decoration: line-through; }
 .history-new { color: var(--text); }
+
+/* ---- Shared spreadsheet card ------------------------------------------- */
+#sheet-sync p { margin: 0 0 8px; }
+.sync-ok { font-weight: 600; color: var(--success); }
+.sync-warn { font-weight: 600; color: var(--danger); }
+.sync-error { overflow-wrap: anywhere; }
+#sheet-sync .btn { margin-top: 4px; text-decoration: none; }

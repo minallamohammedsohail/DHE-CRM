@@ -5,7 +5,7 @@
 import {
   supabase, requireAuth, renderNav, handleError, toast, el,
   LEAD_STATUSES, normalizePhone, formatMoney, formatDay, formatDate, formatPhone,
-  addMoney, balanceBadge, dayRangeIST, monthBoundsIST,
+  addMoney, balanceBadge, dayRangeIST, monthBoundsIST, formatDateTime,
 } from './app.js';
 
 const $ = (id) => document.getElementById(id);
@@ -176,6 +176,49 @@ async function loadRecentOrders() {
   $('recent-orders').replaceChildren(list);
 }
 
+// Google Sheet mirror: is it connected, and is it keeping up?
+const SHEET_URL = /^https:\/\/docs\.google\.com\/spreadsheets\/d\/[A-Za-z0-9_-]+/;
+const SHEET_STALE_MS = 20 * 60 * 1000; // it checks every 5 minutes
+
+function minutesAgo(value) {
+  const minutes = Math.round((Date.now() - new Date(value).getTime()) / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
+}
+
+async function loadSheetSync() {
+  const { data, error } = await supabase.from('sync_status')
+    .select('id, spreadsheet_url, last_checked_at, last_written_at, last_error')
+    .eq('id', 1).maybeSingle();
+  if (error) throw error;
+  const box = $('sheet-sync');
+
+  if (!data || !data.last_checked_at) {
+    box.replaceChildren(el('p', 'muted', 'Not connected yet. Once the Google Sheet is set up, its status appears here.'));
+    return;
+  }
+
+  const stale = Date.now() - new Date(data.last_checked_at).getTime() > SHEET_STALE_MS;
+  const status = el('p', stale || data.last_error ? 'sync-warn' : 'sync-ok',
+    data.last_error ? 'The last sync failed. The spreadsheet may be out of date.'
+      : stale ? `Last checked ${minutesAgo(data.last_checked_at)}. Syncing may have stopped.`
+        : 'Up to date.');
+  const lines = [status,
+    el('p', 'muted', `Checked ${minutesAgo(data.last_checked_at)} · last copied ${data.last_written_at ? formatDateTime(data.last_written_at) : 'never'}`)];
+  if (data.last_error) lines.push(el('p', 'muted sync-error', `Error: ${data.last_error}`));
+
+  if (data.spreadsheet_url && SHEET_URL.test(data.spreadsheet_url)) {
+    const open = el('a', 'btn', 'Open spreadsheet');
+    open.href = data.spreadsheet_url;
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    lines.push(open);
+  }
+  box.replaceChildren(...lines);
+}
+
 // ---------------------------------------------------------------------------
 // Loading: every widget independently
 // ---------------------------------------------------------------------------
@@ -195,6 +238,7 @@ async function load() {
     [loadPipeline, () => { failTile('active'); failSection('pipeline'); }],
     [loadRecentLeads, () => failSection('recent-leads')],
     [loadRecentOrders, () => failSection('recent-orders')],
+    [loadSheetSync, () => failSection('sheet-sync')],
   ];
 
   const results = await Promise.allSettled(jobs.map(([run]) => run()));
