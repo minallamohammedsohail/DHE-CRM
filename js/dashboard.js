@@ -194,6 +194,7 @@ async function loadSheetSync() {
     .eq('id', 1).maybeSingle();
   if (error) throw error;
   const box = $('sheet-sync');
+  if (!box) return; // an older cached page without this card
 
   if (!data || !data.last_checked_at) {
     box.replaceChildren(el('p', 'muted', 'Not connected yet. Once the Google Sheet is set up, its status appears here.'));
@@ -223,7 +224,7 @@ async function loadSheetSync() {
 // Loading: every widget independently
 // ---------------------------------------------------------------------------
 function failSection(id) {
-  $(id).replaceChildren(emptyNote('Could not load this section.'));
+  $(id)?.replaceChildren(emptyNote('Could not load this section.'));
 }
 
 async function load() {

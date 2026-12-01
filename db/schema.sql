@@ -612,3 +612,148 @@ revoke all on function public.sheet_record_sync(text, text, bigint, json, boolea
 grant execute on function public.sheet_check(text) to anon;
 grant execute on function public.sheet_rows(text, text, int, int) to anon;
 grant execute on function public.sheet_record_sync(text, text, bigint, json, boolean, text) to anon;
+
+
+-- =====================================================================
+-- 9. IMPORT / RESTORE FROM A BACKUP FILE
+-- =====================================================================
+-- The Backups page reads an Excel backup in the browser, checks it, and sends
+-- the rows here. Everything happens in ONE transaction: if any row fails, the
+-- database is left exactly as it was. Every change is recorded in audit_log
+-- under the importing user, like any other edit.
+--
+-- Who may import: the emails listed in import_allowed(). To change them,
+-- edit the list and re-run that function (and IMPORT_ADMINS in js/backups.js,
+-- which only decides whether the import section is shown).
+--
+-- Note: in this shared-data design every signed-in user can already edit and
+-- delete records through the app's normal API. This gate stops other users
+-- from running a bulk restore; it is not a full permission system.
+
+create or replace function public.import_allowed()
+returns boolean
+language sql
+stable
+security invoker
+set search_path = ''
+as $$
+  select coalesce(lower(auth.jwt() ->> 'email') in ('minallamohammedsohail@gmail.com'), false);
+$$;
+
+create or replace function public.import_backup(p_mode text, p_data jsonb)
+returns json
+language plpgsql
+security invoker        -- runs with the importing user's own rights and RLS
+set search_path = ''
+as $$
+declare
+  v_removed json;
+  v_ins int; v_upd int;
+  v_result jsonb := '{}'::jsonb;
+  v_total int;
+begin
+  if not public.import_allowed() then
+    raise exception 'This account is not allowed to import backups.' using errcode = '42501';
+  end if;
+  if p_mode not in ('update', 'replace') then
+    raise exception 'unknown import mode %', p_mode using errcode = '22023';
+  end if;
+  -- "is distinct from" (not <>): a MISSING section gives NULL, and NULL <> 'array'
+  -- is not true, which would let incomplete data through.
+  if jsonb_typeof(p_data -> 'leads') is distinct from 'array'
+     or jsonb_typeof(p_data -> 'customers') is distinct from 'array'
+     or jsonb_typeof(p_data -> 'followups') is distinct from 'array'
+     or jsonb_typeof(p_data -> 'orders') is distinct from 'array' then
+    raise exception 'backup data is incomplete' using errcode = '22023';
+  end if;
+
+  v_total := jsonb_array_length(p_data -> 'leads') + jsonb_array_length(p_data -> 'customers')
+           + jsonb_array_length(p_data -> 'followups') + jsonb_array_length(p_data -> 'orders');
+  if p_mode = 'replace' and coalesce(v_total, 0) = 0 then
+    raise exception 'The file has no records; replacing would empty the CRM.' using errcode = '22023';
+  end if;
+
+  if p_mode = 'replace' then
+    select json_build_object(
+      'leads', (select count(*) from public.leads), 'customers', (select count(*) from public.customers),
+      'followups', (select count(*) from public.followups), 'orders', (select count(*) from public.orders))
+      into v_removed;
+    -- Orders first: an order must never be left without its customer.
+    delete from public.orders where true;
+    delete from public.followups where true;
+    delete from public.customers where true;
+    delete from public.leads where true;
+  end if;
+
+  -- Parents before children, so every link points at something that exists.
+  with r as (
+    insert into public.leads (id, name, phone, location, source, requirement, interested_product,
+                              budget, status, notes, created_at, archived_at, converted_at)
+    select id, name, phone, location, source, requirement, interested_product,
+           budget, coalesce(status, 'New'), notes, coalesce(created_at, now()), archived_at, converted_at
+      from jsonb_to_recordset(p_data -> 'leads') as x(
+        id uuid, name text, phone text, location text, source text, requirement text,
+        interested_product text, budget numeric, status text, notes text,
+        created_at timestamptz, archived_at timestamptz, converted_at timestamptz)
+    on conflict (id) do update set
+      name = excluded.name, phone = excluded.phone, location = excluded.location,
+      source = excluded.source, requirement = excluded.requirement,
+      interested_product = excluded.interested_product, budget = excluded.budget,
+      status = excluded.status, notes = excluded.notes, created_at = excluded.created_at,
+      archived_at = excluded.archived_at, converted_at = excluded.converted_at
+    returning (xmax = 0) as inserted)
+  select count(*) filter (where inserted), count(*) filter (where not inserted) into v_ins, v_upd from r;
+  v_result := v_result || jsonb_build_object('leads', jsonb_build_object('added', v_ins, 'updated', v_upd));
+
+  with r as (
+    insert into public.customers (id, lead_id, name, phone, location, notes, created_at)
+    select id, lead_id, name, phone, location, notes, coalesce(created_at, now())
+      from jsonb_to_recordset(p_data -> 'customers') as x(
+        id uuid, lead_id uuid, name text, phone text, location text, notes text, created_at timestamptz)
+    on conflict (id) do update set
+      lead_id = excluded.lead_id, name = excluded.name, phone = excluded.phone,
+      location = excluded.location, notes = excluded.notes, created_at = excluded.created_at
+    returning (xmax = 0) as inserted)
+  select count(*) filter (where inserted), count(*) filter (where not inserted) into v_ins, v_upd from r;
+  v_result := v_result || jsonb_build_object('customers', jsonb_build_object('added', v_ins, 'updated', v_upd));
+
+  with r as (
+    insert into public.followups (id, lead_id, customer_id, scheduled_at, note, status, completed_at, created_at)
+    select id, lead_id, customer_id, scheduled_at, note, coalesce(status, 'Pending'), completed_at,
+           coalesce(created_at, now())
+      from jsonb_to_recordset(p_data -> 'followups') as x(
+        id uuid, lead_id uuid, customer_id uuid, scheduled_at timestamptz, note text, status text,
+        completed_at timestamptz, created_at timestamptz)
+    on conflict (id) do update set
+      lead_id = excluded.lead_id, customer_id = excluded.customer_id, scheduled_at = excluded.scheduled_at,
+      note = excluded.note, status = excluded.status, completed_at = excluded.completed_at,
+      created_at = excluded.created_at
+    returning (xmax = 0) as inserted)
+  select count(*) filter (where inserted), count(*) filter (where not inserted) into v_ins, v_upd from r;
+  v_result := v_result || jsonb_build_object('followups', jsonb_build_object('added', v_ins, 'updated', v_upd));
+
+  with r as (
+    insert into public.orders (id, customer_id, lead_id, order_date, description, quantity, unit,
+                               total_amount, amount_paid, status, notes, created_at)
+    select id, customer_id, lead_id, order_date, description, quantity, unit,
+           total_amount, coalesce(amount_paid, 0), coalesce(status, 'Pending'), notes, coalesce(created_at, now())
+      from jsonb_to_recordset(p_data -> 'orders') as x(
+        id uuid, customer_id uuid, lead_id uuid, order_date date, description text, quantity numeric,
+        unit text, total_amount numeric, amount_paid numeric, status text, notes text, created_at timestamptz)
+    on conflict (id) do update set
+      customer_id = excluded.customer_id, lead_id = excluded.lead_id, order_date = excluded.order_date,
+      description = excluded.description, quantity = excluded.quantity, unit = excluded.unit,
+      total_amount = excluded.total_amount, amount_paid = excluded.amount_paid,
+      status = excluded.status, notes = excluded.notes, created_at = excluded.created_at
+    returning (xmax = 0) as inserted)
+  select count(*) filter (where inserted), count(*) filter (where not inserted) into v_ins, v_upd from r;
+  v_result := v_result || jsonb_build_object('orders', jsonb_build_object('added', v_ins, 'updated', v_upd));
+
+  return (v_result || jsonb_build_object('mode', p_mode, 'removed', v_removed))::json;
+end;
+$$;
+
+revoke all on function public.import_allowed() from public, anon;
+revoke all on function public.import_backup(text, jsonb) from public, anon;
+grant execute on function public.import_allowed() to authenticated;
+grant execute on function public.import_backup(text, jsonb) to authenticated;

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Backups — Dream Home Enterprises</title>
+  <link rel="stylesheet" href="css/style.css">
+  <noscript><style>body { visibility: visible; }</style></noscript>
+</head>
+<body>
+  <div class="shell">
+    <nav id="nav" class="sidebar" aria-label="Main"></nav>
+
+    <main class="main">
+      <header class="page-header">
+        <h1>Backups</h1>
+        <p class="muted">Download all CRM data as an Excel file, or restore from one.</p>
+      </header>
+
+      <section class="card backup-card" aria-labelledby="download-title">
+        <h2 id="download-title">Download a backup</h2>
+        <p>One Excel file with every lead, customer, follow-up, order and the edit history. Keep it somewhere safe; it opens in Excel without the CRM or internet.</p>
+        <button id="download-btn" class="btn" type="button">Download backup (.xlsx)</button>
+        <p id="download-note" class="muted" aria-live="polite"></p>
+      </section>
+
+      <section id="restore-locked" class="card backup-card" hidden>
+        <h2>Restore from a backup</h2>
+        <p class="muted">Only the owner's account can restore backups.</p>
+      </section>
+
+      <section id="restore-card" class="card backup-card" aria-labelledby="restore-title" hidden>
+        <h2 id="restore-title">Restore from a backup</h2>
+        <p>Use a file downloaded from this page or from the shared Google Sheet (File &gt; Download &gt; Microsoft Excel). You can fix or add rows in Excel first; do not change the ID columns.</p>
+
+        <ol class="steps">
+          <li>
+            <h3>Choose the file</h3>
+            <input id="file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            <p id="file-summary" class="muted" aria-live="polite"></p>
+            <ul id="file-errors" class="error-list"></ul>
+          </li>
+          <li>
+            <h3>Choose how to import</h3>
+            <label class="choice">
+              <input type="radio" name="mode" value="update" checked>
+              <span><strong>Update</strong> — records in the file overwrite the matching records in the CRM and new ones are added. Nothing else is touched.</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="mode" value="replace">
+              <span><strong>Replace everything</strong> — all CRM data is deleted and replaced with exactly what is in the file.</span>
+            </label>
+            <div id="preview" class="preview" aria-live="polite"></div>
+          </li>
+          <li>
+            <h3>Download a safety copy first</h3>
+            <p class="muted">Required. If the import is not what you wanted, restore this file to undo it.</p>
+            <button id="safety-btn" class="btn btn-quiet" type="button">Download safety copy</button>
+            <p id="safety-note" class="muted" aria-live="polite"></p>
+          </li>
+          <li>
+            <h3>Import</h3>
+            <div id="replace-confirm" class="field" hidden>
+              <label for="replace-word">Type REPLACE to confirm that all current data will be deleted</label>
+              <input id="replace-word" type="text" autocomplete="off" spellcheck="false">
+            </div>
+            <button id="import-btn" class="btn" type="button" disabled>Import</button>
+            <p id="import-hint" class="muted"></p>
+            <div id="import-result" aria-live="polite"></div>
+          </li>
+        </ol>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="js/backups.js"></script>
+</body>
+</html>

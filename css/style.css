@@ -348,3 +348,17 @@ a.tile:hover { border-color: var(--navy); }
 .sync-warn { font-weight: 600; color: var(--danger); }
 .sync-error { overflow-wrap: anywhere; }
 #sheet-sync .btn { margin-top: 4px; text-decoration: none; }
+
+/* ---- Backups page -------------------------------------------------------- */
+.backup-card { margin-bottom: 16px; }
+.backup-card > p { max-width: 70ch; }
+.steps { margin: 16px 0 0; padding-left: 20px; display: grid; gap: 20px; }
+.steps h3 { margin: 0 0 8px; font-size: 15px; }
+.steps input[type="file"] { max-width: 100%; font: inherit; }
+.choice { display: flex; gap: 10px; align-items: flex-start; margin: 6px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.choice input { margin-top: 4px; }
+.error-list { margin: 8px 0 0; padding-left: 18px; color: var(--danger); font-size: 14px; overflow-wrap: anywhere; }
+.error-list:empty { display: none; }
+.preview p { margin: 2px 0; font-size: 14px; }
+.preview-title { font-weight: 600; margin-top: 10px !important; }
+#import-result p { margin: 4px 0; }

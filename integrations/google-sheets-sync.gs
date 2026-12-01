@@ -32,7 +32,7 @@ var SHEETS = [
   { key: 'customers', title: 'Customers' },
   { key: 'followups', title: 'Follow-ups' },
   { key: 'orders', title: 'Orders' },
-  { key: 'history', title: 'History' },
+  { key: 'history', title: 'Edit history' },   // Excel reserves the name "History"
 ];
 
 // How each column is shown. Anything not listed is plain text.

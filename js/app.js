@@ -16,6 +16,7 @@ const NAV = [
   { href: 'customers.html', label: 'Customers' },
   { href: 'followups.html', label: 'Follow-ups' },
   { href: 'orders.html', label: 'Orders' },
+  { href: 'backups.html', label: 'Backups' },
 ];
 
 // Status and source lists. Each must always match the CHECK constraint of the
