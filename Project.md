@@ -579,12 +579,26 @@ A feature is considered complete only when:
 
 ## 17. Current Project Status
 
-Project status: **All six build phases complete and live. Backup and history project: Phase A (edit history) complete; Phases B and C planned.**
+Project status: **All six build phases complete and live. Backup and history project: Phases A (edit history) and B (Google Sheet mirror) complete; Phase C (import and restore) in progress.**
 
 Backup and history project (approved 2026-12-01):
 - Phase A: edit history. Done (below).
-- Phase B: a view-only Google Sheet mirror in Google Drive, refreshed by a Google Apps Script within about 5 minutes of a change, with a History tab, dated copies around 1 PM and 9 PM IST, and a dashboard tile showing the last sync. Waiting on: which Google account owns the Sheet (a business Workspace account is preferred).
-- Phase C: a Backups page to download the data as Excel and import it back (Update, or Replace everything with typed confirmation), with an automatic safety copy, all-or-nothing, owner-only. Uses SheetJS (approved). Waiting on: which email(s) may import.
+- Phase B: a view-only Google Sheet mirror in Google Drive. Done (below). Owner for now: the owner's personal Google account (minallamohammedsohail@gmail.com); to move to a business account later, repeat the setup there with a new token.
+- Phase C: a Backups page to download the data as Excel and import it back (Update, or Replace everything with typed confirmation), with an automatic safety copy, all-or-nothing, owner-only. Uses SheetJS (approved). Import allowed for: minallamohammedsohail@gmail.com.
+
+Phase B: Google Sheet mirror (applied to the live database; Sheet set up by the owner on 2026-12-01):
+- `sync_status` table (one row; the token's SHA-256 hash is never readable through the API) and token-protected functions `sheet_check`, `sheet_rows`, `sheet_record_sync`, callable only by the `anon` role and only with the token (see section 8 of `db/schema.sql`)
+- `integrations/google-sheets-sync.gs`: Apps Script pasted into the Sheet. Every 5 minutes it checks for changes (newest history entry) and rewrites the tabs only if something changed, at least hourly; around 1 PM and 9 PM IST it saves a dated .xlsx copy in the Drive folder "DHE CRM Backups" and keeps the newest 60. Tabs: Info, Leads, Customers, Follow-ups, Orders, History. Not served on the website.
+- Dashboard "Shared spreadsheet" card: not connected, up to date, "Last checked … Syncing may have stopped" (over 20 minutes), or "The last sync failed" with the error; Open spreadsheet button (Google Sheets addresses only)
+- Rotating the token: create a new one, `update public.sync_status set token_hash = '<hash>' where id = 1;`, update `SYNC_TOKEN` in the script. The old token stops working at once.
+
+Phase B tested:
+- Database, against the live project: only the exact token works (wrong, short, empty, null and token-plus-one-character refused); only the five known tabs; only real Google Sheets addresses (a lookalike domain refused); signed-out visitors still cannot read any table or call the helper; signed-in users can read the status but not the token hash, cannot change it, and cannot call the sheet functions
+- The real script in Node against the live database with Google services simulated (40 checks): tabs match the database; formula-like text (`=IMPORTXML(…)`, `=HYPERLINK(…)`, leading `+ - @`) stored as plain text; money, dates (IST), line breaks, quotes and unicode exact; no rewrite when nothing changed; an edit is picked up; hourly refresh; 2-rows-per-request paging gives an identical Sheet; failures reported to the dashboard; dated copy named in IST; pruning keeps the newest 60 and never touches other files; setup run twice still gives exactly three timers
+- Dashboard card in all four states, at desktop and phone width
+- Live: after the owner's setup, the real Sheet reported in from Google (a real Sheets address, no error), had copied up to the newest history entry, and its counts matched the database; the throwaway test token was refused after the owner installed their own
+- Not observed: a scheduled 5-minute run copying a new change. A test change was made, but the first timer had not fired after about 6 minutes when the owner asked to move on. The test record was then deleted.
+- Not observed: a scheduled 1 PM / 9 PM copy
 
 Phase A: edit history (applied to the live database and verified):
 - `audit_log` table and `audit_row_change()` trigger on all four tables (see section 5)
