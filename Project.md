@@ -579,16 +579,33 @@ A feature is considered complete only when:
 
 ## 17. Current Project Status
 
-Project status: **All six build phases complete and live. Backup and history project: Phases A (edit history) and B (Google Sheet mirror) complete; Phase C (import and restore) in progress.**
+Project status: **All six build phases complete and live. Backup and history project: Phases A (edit history), B (Google Sheet mirror) and C (Backups page: download and restore) complete and live.**
 
 Backup and history project (approved 2026-12-01):
 - Phase A: edit history. Done (below).
 - Phase B: a view-only Google Sheet mirror in Google Drive. Done (below). Owner for now: the owner's personal Google account (minallamohammedsohail@gmail.com); to move to a business account later, repeat the setup there with a new token.
 - Phase C: a Backups page to download the data as Excel and import it back (Update, or Replace everything with typed confirmation), with an automatic safety copy, all-or-nothing, owner-only. Uses SheetJS (approved). Import allowed for: minallamohammedsohail@gmail.com.
 
+Phase C: Backups page (applied to the live database and verified):
+- `backups.html` and `js/backups.js`; SheetJS 0.20.3 loaded from `cdn.sheetjs.com` only on this page (the npm build is 0.18.5, which has known vulnerabilities)
+- Download: any signed-in user. One .xlsx with tabs Info, Leads, Customers, Follow-ups, Orders, Edit history; same columns as the Sheet; dates as real Excel dates in IST; named "DHE CRM backup YYYY-MM-DD HHMM IST.xlsx"
+- Restore: owner only (`import_allowed()`; the card is hidden for others and the database refuses them anyway). Checks every row first and names each problem by sheet and row. Update (add new rows, overwrite matching IDs) or Replace everything (typed `REPLACE`). A safety copy must be downloaded first (valid 30 minutes). `import_backup(p_mode, p_data)` runs as the signed-in user in one transaction, so every change is in the edit history and any error undoes everything. Read-only columns (balance, created/updated by) are ignored on import.
+- Fixed during testing: a missing section (for example no `orders` key) passed the completeness check because `<>` with NULL is unknown; a Replace could then have emptied the CRM. Now `IS DISTINCT FROM`, applied and verified on 2026-12-01.
+
+Phase C tested:
+- Download of the real data: valid file, every editable field (54 values) round-tripped exactly, times to the millisecond; history rows present
+- 19 kinds of bad rows refused with sheet and row named (missing names, bad phones, unknown statuses and units, bad amounts and dates, altered or duplicate IDs, broken links, phone clashes including with a real customer); missing sheet or column refused
+- Update through the page: preview correct; locked until a safety copy; phone typed as a number accepted; formula-like text kept as text; defaults applied; history under the owner's email; an edited row overwrote the old one with history listing the changed fields
+- All or nothing: a bad row in Update, and a failure in Replace after the deletes, both left the data unchanged
+- Refused: Replace with no records, unknown mode, signed-out visitors, and six incomplete shapes (missing, null or non-list sections), with the data unchanged
+- Phone width: layout fine
+- Your data: 3 leads, 1 customer, 1 follow-up were never changed during testing; test rows deleted
+- Not tested: a file saved by real Excel after editing; a non-owner account being refused (no second account); a successful Replace on the real data (it would set "created by" to the owner and drop sub-millisecond precision of created times)
+- Limits: Replace does not keep the original "created by"; the owner check is a single email list, not a role system
+
 Phase B: Google Sheet mirror (applied to the live database; Sheet set up by the owner on 2026-12-01):
 - `sync_status` table (one row; the token's SHA-256 hash is never readable through the API) and token-protected functions `sheet_check`, `sheet_rows`, `sheet_record_sync`, callable only by the `anon` role and only with the token (see section 8 of `db/schema.sql`)
-- `integrations/google-sheets-sync.gs`: Apps Script pasted into the Sheet. Every 5 minutes it checks for changes (newest history entry) and rewrites the tabs only if something changed, at least hourly; around 1 PM and 9 PM IST it saves a dated .xlsx copy in the Drive folder "DHE CRM Backups" and keeps the newest 60. Tabs: Info, Leads, Customers, Follow-ups, Orders, History. Not served on the website.
+- `integrations/google-sheets-sync.gs`: Apps Script pasted into the Sheet. Every 5 minutes it checks for changes (newest history entry) and rewrites the tabs only if something changed, at least hourly; around 1 PM and 9 PM IST it saves a dated .xlsx copy in the Drive folder "DHE CRM Backups" and keeps the newest 60. Tabs: Info, Leads, Customers, Follow-ups, Orders, Edit history (Excel reserves the name "History"). Not served on the website.
 - Dashboard "Shared spreadsheet" card: not connected, up to date, "Last checked … Syncing may have stopped" (over 20 minutes), or "The last sync failed" with the error; Open spreadsheet button (Google Sheets addresses only)
 - Rotating the token: create a new one, `update public.sync_status set token_hash = '<hash>' where id = 1;`, update `SYNC_TOKEN` in the script. The old token stops working at once.
 
