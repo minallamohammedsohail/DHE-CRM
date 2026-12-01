@@ -607,8 +607,63 @@ Known behaviour:
 - 31 history entries from the Phase A test records remain (their records no longer exist, so they are never displayed). They can be deleted in the SQL editor by record ID if wanted.
 - History started when Phase A was applied on 2026-12-01; the 5 records created before that have no "Created" entry.
 
-Earlier status notes (Phases 0 to 6, deployment):
-- see commits up to 1865f21 and the sections above
+Phases 0 to 6 and deployment (unchanged from before Phase A):
+
+Completed:
+- Phase 0: schema applied; RLS enabled and verified; sign-up disabled; accounts created; GitHub repository; Vercel placeholder
+- Phase 1: auth gate, shared nav, toast and error handling, style foundation, login page
+- Phase 2: Leads
+- Phase 3: Customers and lead conversion
+- Phase 4: Follow-ups (IST calendar-day buckets; archiving a lead cancels its pending follow-ups)
+- Phase 5: Orders (exact-paise money, concurrent-edit protection, no per-payment history)
+- Phase 6: Dashboard. `index.html`, `js/dashboard.js`; IST month helper in `app.js`; `leads.converted_at`; click-through parameters `?status=` (leads), `?tab=` (follow-ups) and `?q=` (orders).
+
+Decisions applied in Phase 6 (defaults approved):
+- D1 Revenue this month = sum of `total_amount` of non-cancelled orders dated in the current IST month, with the order count shown
+- D2 Active leads = non-archived leads in New, Contacted, Interested, Site Visit or Negotiation; computed from the pipeline counts so the tile and pipeline always agree
+- D3 Leads converted this month uses `converted_at`, set at conversion (both the new-customer and the link-to-existing paths); archived leads are excluded
+- D4 all lead counts exclude archived leads; "New leads this month" = created this month and not archived
+- D5 follow-up tiles use the Phase 4 definitions (pending, IST calendar day)
+- D6 recent leads and recent orders show the latest 5; the pipeline shows all 7 statuses as bars
+- D7 click-through: follow-up tiles open the matching tab; pipeline rows open Leads filtered to that status; recent items open their records
+- Each widget loads independently; a failure shows "—" (or "Could not load this section") for that widget only, with a Refresh button and one error toast. No auto-refresh.
+
+Phase 6 tested (locally, signed in, temporary rows, all deleted afterwards):
+- Month helper in Node (default timezone, Los Angeles, Auckland): 12 checks including 23:59:59 IST on 30 Nov versus 00:00:00 on 1 Dec, December into January, leap and non-leap February, and UTC still on the 31st while India is already in the next month
+- Empty database: zeros and "No leads yet" / "No orders yet"
+- Data placed exactly on the month and day edges, with archived leads and cancelled orders. Every tile and the pipeline matched a hand calculation and an independent recomputation from the raw rows; revenue is exactly ₹3,500.30 (1,000.10 + 2,000.20 + 500) and excludes cancelled and out-of-month orders
+- `converted_at`: leads converted one second inside and outside each month boundary and an archived converted lead are counted correctly; converting through the real button stamps `converted_at` on both paths
+- India's midnight passed during testing; the dashboard correctly moved a follow-up from overdue to today and two from today to overdue (due today 2 to 1, overdue 1 to 3), matching predictions
+- Failure isolation: blocking only order requests fails only Revenue and Recent orders; fully offline shows "—" everywhere with one friendly message after about 7 seconds, and Refresh recovers; the Refresh button disables and shows a loading state while running
+- Click-throughs: tiles, pipeline rows, recent leads and recent orders land on the right filtered views; invalid `?status=` and `?tab=` values (including `__proto__`) are ignored
+- A script tag, an `<img onerror>` and similar text in lead names and order descriptions render as plain text
+- Layout at desktop and phone width; no horizontal overflow on phones
+- Regression: follow-ups default tab and counts, order search and status filter, customer profile (leads, follow-ups, orders, outstanding total)
+- A bug found during testing: none in the dashboard itself; one false alarm came from the test comparing timestamps as text
+
+Known behaviour and limits:
+- No auto-refresh; the figures are as of the last load or Refresh
+- Revenue is booked orders, not cash collected; there is no per-payment history
+- The overdue and due-today counts rely on the browser's clock being correct
+- Revenue pages through orders 1000 at a time in the browser; it is correct for any volume but would slow for very large months
+- Pending follow-ups left on an archived lead (only if the cancel step failed at archive time) are still counted
+- With no network, loads show no error for about 7 seconds while the Supabase client retries
+- Lists show at most 200 rows
+- Modal dialogs cannot be captured in screenshots; they were checked through page state
+- Carried from Phase 2: one unexplained, unreproduced stuck Save button after a duplicate-warning Cancel
+- Not tested: signing in on the deployed site (needs a real password, which only the owner should type); signing out in a second tab; real phone hardware
+
+Deployment (https://dhe-crm-nine.vercel.app/), verified against commit d3b1530:
+- All 15 served files (6 pages, `style.css`, 8 JavaScript files) are byte-identical to the committed versions; Vercel is deploying from `main` automatically
+- JavaScript is served as `application/javascript`; caching is `max-age=0, must-revalidate`, so a push is visible immediately; HTTPS with HSTS
+- No service-role key in any served file; `config.js` holds a `sb_publishable_` key only; no email addresses, passwords or project URLs in any tracked file
+- Signed out, all five protected pages end on `login.html`, and protected content never appears, sampled every 60 ms for 4.5 seconds each
+- A wrong password on the live site shows "Incorrect email or password.", sends one request from a triple submit, and the form recovers
+- Using the key from the live `config.js`: anonymous read, insert, update and delete are all refused with `permission denied` (42501) on `leads`, `customers`, `followups` and `orders`; sign-up is refused ("Signups not allowed for this instance"); the REST root, which would reveal the schema, requires a secret key
+- `.vercelignore` (added in commit 6c7a8a4) stops Vercel serving `Project.md`, `db/` and `.gitattributes`. They stay in the repository. Verified on the live site: all three, plus `.vercelignore` and `.gitignore`, return 404, and all 15 app files are still served and identical to Git. Edge caching delayed `db/schema.sql` by under a minute.
+- Security headers (`vercel.json`, commit d99dbc9), sent on every file: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors 'none'`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, plus Vercel's HSTS. A full Content-Security-Policy was deliberately not added: the pages use inline module scripts and a CDN, so it would need careful tuning for little gain.
+- Headers verified: all 7 HTML pages returned all 5 new headers on 21 of 21 requests; JavaScript and CSS too. Framing protection verified in a real browser: a never-cached copy of the login page cannot be loaded in an iframe. The app is unaffected: all 15 files still match Git, the login page, styling, Supabase client and a wrong-password sign-in work, and there are no console errors.
+- Caveat: a browser that cached a page before the headers were added keeps using its cached copy, without them, until that file's content next changes. This is how the owner's own test tab behaved. Fresh visitors get the headers immediately.
 
 Next:
 - Phase 7 hardening (section 11): the owner signs in on the deployed site and works through each page on a real phone; change the passwords used during testing; decide who else gets an account
