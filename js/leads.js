@@ -2,7 +2,7 @@
 // archive and restore. Leads are never hard-deleted from the UI.
 
 import {
-  supabase, requireAuth, renderNav, handleError, toast, el,
+  supabase, requireAuth, renderNav, handleError, toast, el, renderHistory,
   confirmAction, orNull, applySearch, tableCell, detail,
   LEAD_STATUSES, LEAD_SOURCES,
   normalizePhone, isValidIndianMobile, formatPhone, telLink, whatsappLink,
@@ -209,6 +209,8 @@ function openView(lead) {
     ...detail('Last updated', formatDate(lead.updated_at), true),
     ...(archived ? detail('Archived on', formatDate(lead.archived_at)) : []),
   );
+
+  renderHistory($('view-history'), 'leads', lead.id);
 
   const actions = $('view-actions');
   actions.replaceChildren();

@@ -315,3 +315,112 @@ grant select, insert, update, delete
 -- =====================================================================
 -- End of schema.
 -- =====================================================================
+
+
+-- =====================================================================
+-- 7. EDIT HISTORY (audit log)
+-- =====================================================================
+-- Every insert, update and delete on the four business tables is recorded
+-- automatically by a trigger: who, when, and the full row before and after.
+-- The app can read history but nobody can write, change or delete it through
+-- the API; only the trigger adds rows. Changes made directly in the Supabase
+-- dashboard are recorded too (with no user attached).
+
+create table if not exists public.audit_log (
+  id               bigint generated always as identity primary key,
+  table_name       text not null
+                     check (table_name in ('leads','customers','followups','orders')),
+  record_id        uuid not null,
+  action           text not null check (action in ('INSERT','UPDATE','DELETE')),
+  changed_at       timestamptz not null default now(),
+  changed_by       uuid,   -- auth.uid(); NULL when changed outside the app
+  changed_by_email text,   -- copied at the time, so it survives user deletion
+  old_data         jsonb,  -- NULL for INSERT
+  new_data         jsonb,  -- NULL for DELETE
+  changed_fields   text[]  -- for UPDATE: the columns whose value changed
+);
+
+comment on table public.audit_log is
+  'Append-only edit history for leads, customers, followups and orders. Written only by trigger.';
+
+create index if not exists audit_log_record_idx
+  on public.audit_log (table_name, record_id, changed_at desc);
+create index if not exists audit_log_changed_at_idx
+  on public.audit_log (changed_at desc);
+
+alter table public.audit_log enable row level security;
+
+drop policy if exists "audit_log: authenticated read" on public.audit_log;
+create policy "audit_log: authenticated read"
+  on public.audit_log for select
+  to authenticated
+  using (true);
+
+-- Read-only for signed-in users; nothing at all for anon. (Supabase grants
+-- all privileges on new tables by default, so revoke explicitly.)
+revoke all on public.audit_log from anon;
+revoke all on public.audit_log from authenticated;
+grant select on public.audit_log to authenticated;
+
+create or replace function public.audit_row_change()
+returns trigger
+language plpgsql
+security definer          -- writes to audit_log, which users cannot write to
+set search_path = ''
+as $$
+declare
+  v_old    jsonb;
+  v_new    jsonb;
+  v_id     uuid;
+  v_fields text[];
+begin
+  if tg_op = 'INSERT' then
+    v_new := to_jsonb(new);
+    v_id  := new.id;
+  elsif tg_op = 'DELETE' then
+    v_old := to_jsonb(old);
+    v_id  := old.id;
+  else
+    v_old := to_jsonb(old);
+    v_new := to_jsonb(new);
+    v_id  := new.id;
+    -- Which columns really changed? updated_at always moves and phone_norm
+    -- follows phone, so neither counts as a change on its own.
+    select coalesce(array_agg(n.key order by n.key), '{}')
+      into v_fields
+      from jsonb_each(v_new) as n
+     where n.value is distinct from (v_old -> n.key)
+       and n.key not in ('updated_at', 'phone_norm');
+    if cardinality(v_fields) = 0 then
+      return null;  -- a save that changed nothing is not history
+    end if;
+  end if;
+
+  insert into public.audit_log
+    (table_name, record_id, action, changed_by, changed_by_email,
+     old_data, new_data, changed_fields)
+  values
+    (tg_table_name, v_id, tg_op, auth.uid(), auth.jwt() ->> 'email',
+     v_old, v_new, v_fields);
+
+  return null;  -- AFTER trigger: return value is ignored
+end;
+$$;
+
+revoke all on function public.audit_row_change() from public, anon, authenticated;
+
+drop trigger if exists leads_audit on public.leads;
+create trigger leads_audit after insert or update or delete on public.leads
+  for each row execute function public.audit_row_change();
+
+drop trigger if exists customers_audit on public.customers;
+create trigger customers_audit after insert or update or delete on public.customers
+  for each row execute function public.audit_row_change();
+
+drop trigger if exists followups_audit on public.followups;
+create trigger followups_audit after insert or update or delete on public.followups
+  for each row execute function public.audit_row_change();
+
+drop trigger if exists orders_audit on public.orders;
+create trigger orders_audit after insert or update or delete on public.orders
+  for each row execute function public.audit_row_change();

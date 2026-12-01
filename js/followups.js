@@ -2,7 +2,7 @@
 // complete, cancel and reopen. Day boundaries are calendar days in IST.
 
 import {
-  supabase, requireAuth, renderNav, handleError, toast, el,
+  supabase, requireAuth, renderNav, handleError, toast, el, renderHistory,
   confirmAction, orNull, applySearch, tableCell,
   normalizePhone, formatPhone, telLink, whatsappLink,
   formatDateTime, dayRangeIST, toInputValueIST, fromInputValueIST, defaultFollowupInputValue,
@@ -216,7 +216,15 @@ function actionButtons(item) {
   } else {
     add('Reopen', (b) => changeStatus(item, b, { status: 'Pending', completed_at: null }, 'Follow-up reopened.'));
   }
+  add('History', () => openHistory(item));
   return box;
+}
+
+function openHistory(item) {
+  const parent = parentOf(item);
+  $('history-subtitle').textContent = `${parent ? parent.name + ' · ' : ''}due ${formatDateTime(item.scheduled_at)}`;
+  renderHistory($('history-list'), 'followups', item.id);
+  $('history-dialog').showModal();
 }
 
 // ---------------------------------------------------------------------------
@@ -403,6 +411,7 @@ for (const button of document.querySelectorAll('.tab')) {
   button.addEventListener('click', () => { tab = button.dataset.tab; load(); });
 }
 $('add-btn').addEventListener('click', () => openForm());
+$('history-close').addEventListener('click', () => $('history-dialog').close());
 $('followup-cancel').addEventListener('click', () => dialog.close());
 $('person-change').addEventListener('click', () => { chosen = null; showChosen(); $('p-search').focus(); });
 $('p-search').addEventListener('input', () => { clearTimeout(pickTimer); pickTimer = setTimeout(runPicker, 250); });

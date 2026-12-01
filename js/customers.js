@@ -2,7 +2,7 @@
 // leads that belong to the customer. Customers are never deleted from the UI.
 
 import {
-  supabase, requireAuth, renderNav, handleError, toast, el,
+  supabase, requireAuth, renderNav, handleError, toast, el, renderHistory,
   confirmAction, orNull, applySearch, tableCell, detail,
   normalizePhone, isValidIndianMobile, formatPhone, telLink, whatsappLink,
   formatDate, formatDateTime, formatDay, formatMoney, addMoney,
@@ -164,6 +164,7 @@ function openView(customer) {
   actions.append(edit, close);
 
   loadLeadsAndFollowups(customer);
+  renderHistory($('view-history'), 'customers', customer.id);
   viewDialog.showModal();
 }
 

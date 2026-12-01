@@ -330,3 +330,14 @@ a.tile:hover { border-color: var(--navy); }
   .tiles { grid-template-columns: repeat(6, 1fr); }
   .tile-value { font-size: 24px; }
 }
+
+/* ---- Edit history ------------------------------------------------------- */
+.history-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.history-item { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.history-item p { margin: 0; }
+.history-head { font-weight: 600; }
+.history-meta { font-size: 13px; color: var(--muted); }
+.history-changes { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.history-field { font-weight: 600; }
+.history-old { color: var(--muted); text-decoration: line-through; }
+.history-new { color: var(--text); }

@@ -6,7 +6,7 @@
 // someone else first, and refuse if it has.
 
 import {
-  supabase, requireAuth, renderNav, handleError, toast, el,
+  supabase, requireAuth, renderNav, handleError, toast, el, renderHistory,
   confirmAction, orNull, applySearch, cleanSearch, tableCell, detail,
   ORDER_STATUSES, ORDER_UNITS,
   normalizePhone, formatPhone, formatMoney, formatDay, formatDate, istDateString,
@@ -265,6 +265,7 @@ function openView(order) {
     ...detail('Last updated', formatDate(order.updated_at), true),
   );
   $('view-details').replaceChildren(...rows);
+  renderHistory($('view-history'), 'orders', order.id);
 
   const actions = $('view-actions');
   actions.replaceChildren();

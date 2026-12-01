@@ -327,6 +327,91 @@ export function confirmAction(title, message, label, danger = false) {
 }
 
 // ---------------------------------------------------------------------------
+// Edit history (read from audit_log, which only a database trigger writes)
+// ---------------------------------------------------------------------------
+const FIELD_LABELS = {
+  name: 'Name', phone: 'Phone', location: 'Location', source: 'Source',
+  requirement: 'Requirement', interested_product: 'Interested product', budget: 'Budget',
+  status: 'Status', notes: 'Notes', note: 'Note', archived_at: 'Archived on',
+  converted_at: 'Converted on', lead_id: 'Linked lead', customer_id: 'Customer',
+  scheduled_at: 'Due', completed_at: 'Completed on', order_date: 'Order date',
+  description: 'Description', quantity: 'Quantity', unit: 'Unit',
+  total_amount: 'Total', amount_paid: 'Paid',
+};
+// Derived or internal columns: not shown as separate changes.
+const HIDDEN_FIELDS = new Set(['id', 'created_at', 'created_by', 'updated_at', 'phone_norm', 'balance']);
+const MONEY_FIELDS = new Set(['budget', 'total_amount', 'amount_paid']);
+const LINK_FIELDS = new Set(['lead_id', 'customer_id']);
+
+function historyValue(field, value) {
+  if (value === null || value === undefined || value === '') return 'empty';
+  if (MONEY_FIELDS.has(field)) return formatMoney(value);
+  if (LINK_FIELDS.has(field)) return 'linked';
+  if (field === 'phone') return formatPhone(value);
+  if (field === 'order_date') return formatDay(value);
+  if (field.endsWith('_at')) return formatDateTime(value);
+  return String(value);
+}
+
+function historyEntry(row) {
+  const li = el('li', 'history-item');
+  const who = row.changed_by_email || (row.changed_by ? 'A user' : 'Database (outside the app)');
+  let title = 'Edited';
+  if (row.action === 'INSERT') title = 'Created';
+  if (row.action === 'DELETE') title = 'Deleted';
+  const fields = (row.changed_fields || []).filter((f) => !HIDDEN_FIELDS.has(f));
+  if (row.action === 'UPDATE' && fields.length === 1 && fields[0] === 'archived_at') {
+    title = row.new_data?.archived_at ? 'Archived' : 'Restored';
+  }
+  li.append(el('p', 'history-head', title), el('p', 'history-meta', `${formatDateTime(row.changed_at)} · ${who}`));
+
+  if (row.action === 'UPDATE' && title === 'Edited') {
+    const list = el('ul', 'history-changes');
+    for (const field of fields) {
+      const line = el('li');
+      line.append(
+        el('span', 'history-field', `${FIELD_LABELS[field] ?? field}: `),
+        el('span', 'history-old', historyValue(field, row.old_data?.[field])),
+        el('span', null, ' → '),
+        el('span', 'history-new', historyValue(field, row.new_data?.[field])),
+      );
+      list.append(line);
+    }
+    li.append(list);
+  }
+  return li;
+}
+
+// Fills `container` with the newest 50 history entries for one record.
+// Safe to call repeatedly: an older, slower response never overwrites a newer one.
+export async function renderHistory(container, tableName, recordId) {
+  container.dataset.for = recordId;
+  container.replaceChildren(el('p', 'muted', 'Loading history…'));
+  try {
+    const { data, error } = await supabase.from('audit_log')
+      .select('action, changed_at, changed_by, changed_by_email, old_data, new_data, changed_fields')
+      .eq('table_name', tableName).eq('record_id', recordId)
+      .order('changed_at', { ascending: false }).order('id', { ascending: false })
+      .limit(51);
+    if (error) throw error;
+    if (container.dataset.for !== recordId) return;
+    if (data.length === 0) {
+      container.replaceChildren(el('p', 'muted', 'No history recorded yet.'));
+      return;
+    }
+    const list = el('ul', 'history-list');
+    list.append(...data.slice(0, 50).map(historyEntry));
+    const parts = [list];
+    if (data.length > 50) parts.push(el('p', 'muted', 'Showing the latest 50 changes.'));
+    container.replaceChildren(...parts);
+  } catch (error) {
+    if (container.dataset.for !== recordId) return;
+    handleError(error, { toast: false });
+    container.replaceChildren(el('p', 'muted', 'Could not load history.'));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Authentication gate
 // ---------------------------------------------------------------------------
 // style.css hides the page until this runs. The gate is a usability measure:
