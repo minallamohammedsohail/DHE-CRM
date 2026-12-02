@@ -757,3 +757,122 @@ revoke all on function public.import_allowed() from public, anon;
 revoke all on function public.import_backup(text, jsonb) from public, anon;
 grant execute on function public.import_allowed() to authenticated;
 grant execute on function public.import_backup(text, jsonb) to authenticated;
+
+
+-- =====================================================================
+-- 10. FOLLOW-UP REMINDERS (sent by the Apps Script to Telegram / WhatsApp)
+-- =====================================================================
+-- The same Apps Script (and the same secret token) as the Sheet mirror asks
+-- for the pending follow-ups that are due and sends them as a message. These
+-- two functions are the only access it gets: read pending follow-ups, and
+-- report back what it sent. Dates use India time, like the Follow-ups page:
+-- "today" is the IST calendar day, "overdue" is before the start of today.
+
+create table if not exists public.reminder_status (
+  id           smallint primary key default 1 check (id = 1),
+  last_run_at  timestamptz,  -- last time a reminder job ran (even if it sent nothing)
+  last_sent_at timestamptz,  -- last time a message was actually sent
+  last_kind    text,         -- 'morning' or 'afternoon'
+  last_count   int,          -- follow-ups listed in the last message
+  last_channel text,         -- 'telegram' or 'whatsapp'
+  last_error   text
+);
+insert into public.reminder_status (id) values (1) on conflict (id) do nothing;
+
+alter table public.reminder_status enable row level security;
+drop policy if exists "reminder_status: authenticated read" on public.reminder_status;
+create policy "reminder_status: authenticated read" on public.reminder_status
+  for select to authenticated using (true);
+revoke all on public.reminder_status from anon, authenticated;
+grant select on public.reminder_status to authenticated;
+
+-- Pending follow-ups due today or earlier, oldest first. At most 100 of each
+-- list are returned; the counts are always the true totals.
+create or replace function public.reminder_due(p_token text)
+returns json
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_start timestamptz := (date_trunc('day', now() at time zone 'Asia/Kolkata')) at time zone 'Asia/Kolkata';
+  v_end   timestamptz := v_start + interval '1 day';
+  v_today_ist date := (now() at time zone 'Asia/Kolkata')::date;
+  v_overdue json;
+  v_today json;
+  v_n_overdue int;
+  v_n_today int;
+begin
+  if not public.sheet_token_ok(p_token) then
+    raise exception 'invalid sync token' using errcode = '28000';
+  end if;
+
+  select count(*) filter (where f.scheduled_at < v_start),
+         count(*) filter (where f.scheduled_at >= v_start and f.scheduled_at < v_end)
+    into v_n_overdue, v_n_today
+    from public.followups f
+   where f.status = 'Pending' and f.scheduled_at < v_end;
+
+  select json_agg(x order by x.due) into v_overdue from (
+    select f.scheduled_at as due,
+           coalesce(cu.name, le.name) as name,
+           case when f.customer_id is not null then 'Customer' else 'Lead' end as kind,
+           coalesce(cu.phone, le.phone) as phone,
+           f.note,
+           v_today_ist - (f.scheduled_at at time zone 'Asia/Kolkata')::date as days_late
+      from public.followups f
+      left join public.customers cu on cu.id = f.customer_id
+      left join public.leads le on le.id = f.lead_id
+     where f.status = 'Pending' and f.scheduled_at < v_start
+     order by f.scheduled_at limit 100) x;
+
+  select json_agg(x order by x.due) into v_today from (
+    select f.scheduled_at as due,
+           coalesce(cu.name, le.name) as name,
+           case when f.customer_id is not null then 'Customer' else 'Lead' end as kind,
+           coalesce(cu.phone, le.phone) as phone,
+           f.note,
+           0 as days_late
+      from public.followups f
+      left join public.customers cu on cu.id = f.customer_id
+      left join public.leads le on le.id = f.lead_id
+     where f.status = 'Pending' and f.scheduled_at >= v_start and f.scheduled_at < v_end
+     order by f.scheduled_at limit 100) x;
+
+  return json_build_object(
+    'date', v_today_ist,
+    'overdue_count', v_n_overdue,
+    'today_count', v_n_today,
+    'overdue', coalesce(v_overdue, '[]'::json),
+    'today', coalesce(v_today, '[]'::json));
+end;
+$$;
+
+-- The script reports every run so the dashboard can show it.
+create or replace function public.reminder_record(
+  p_token text, p_kind text, p_sent boolean, p_count int, p_channel text, p_error text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.sheet_token_ok(p_token) then
+    raise exception 'invalid sync token' using errcode = '28000';
+  end if;
+  update public.reminder_status
+     set last_run_at  = now(),
+         last_sent_at = case when p_sent then now() else last_sent_at end,
+         last_kind    = case when p_sent then left(p_kind, 20) else last_kind end,
+         last_count   = case when p_sent then p_count else last_count end,
+         last_channel = case when p_sent then left(p_channel, 20) else last_channel end,
+         last_error   = left(p_error, 500)
+   where id = 1;
+end;
+$$;
+
+revoke all on function public.reminder_due(text) from public, authenticated;
+revoke all on function public.reminder_record(text, text, boolean, int, text, text) from public, authenticated;
+grant execute on function public.reminder_due(text) to anon;
+grant execute on function public.reminder_record(text, text, boolean, int, text, text) to anon;

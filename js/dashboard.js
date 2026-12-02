@@ -220,6 +220,39 @@ async function loadSheetSync() {
   box.replaceChildren(...lines);
 }
 
+// Follow-up reminders (sent by the Apps Script): are they going out?
+const REMINDER_STALE_MS = 27 * 60 * 60 * 1000; // two jobs a day; allow for late timers
+
+async function loadReminders() {
+  const { data, error } = await supabase.from('reminder_status')
+    .select('last_run_at, last_sent_at, last_kind, last_count, last_channel, last_error')
+    .eq('id', 1).maybeSingle();
+  if (error) throw error;
+  const box = $('reminder-status');
+  if (!box) return; // an older cached page without this card
+
+  if (!data || !data.last_run_at) {
+    box.replaceChildren(el('p', 'muted', 'Not connected yet. Once reminders are set up, their status appears here.'));
+    return;
+  }
+
+  const stale = Date.now() - new Date(data.last_run_at).getTime() > REMINDER_STALE_MS;
+  const status = el('p', stale || data.last_error ? 'sync-warn' : 'sync-ok',
+    data.last_error ? 'The last reminder failed to send.'
+      : stale ? `Last ran ${minutesAgo(data.last_run_at)}. Reminders may have stopped.`
+        : 'Reminders are running.');
+  const lines = [status];
+  if (data.last_sent_at) {
+    const where = data.last_channel ? ` on ${data.last_channel[0].toUpperCase()}${data.last_channel.slice(1)}` : '';
+    lines.push(el('p', 'muted',
+      `Last sent ${formatDateTime(data.last_sent_at)}${where} (${data.last_count ?? 0} follow-up${data.last_count === 1 ? '' : 's'}).`));
+  } else {
+    lines.push(el('p', 'muted', 'Nothing sent yet.'));
+  }
+  if (data.last_error) lines.push(el('p', 'muted sync-error', `Error: ${data.last_error}`));
+  box.replaceChildren(...lines);
+}
+
 // ---------------------------------------------------------------------------
 // Loading: every widget independently
 // ---------------------------------------------------------------------------
@@ -240,6 +273,7 @@ async function load() {
     [loadRecentLeads, () => failSection('recent-leads')],
     [loadRecentOrders, () => failSection('recent-orders')],
     [loadSheetSync, () => failSection('sheet-sync')],
+    [loadReminders, () => failSection('reminder-status')],
   ];
 
   const results = await Promise.allSettled(jobs.map(([run]) => run()));

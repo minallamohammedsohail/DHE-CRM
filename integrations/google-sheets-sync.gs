@@ -7,7 +7,11 @@
  *                      only if something changed (and at least once an hour)
  *   - archiveCopy()    around 1 PM and 9 PM India time: saves a dated .xlsx copy
  *                      in the Drive folder "DHE CRM Backups" (latest 60 kept)
+ *   - morningReminder()   9 AM India time: sends today's and overdue follow-ups
+ *   - afternoonReminder() 4 PM India time: a short nudge, only if any are still pending
  *   - installTriggers() run ONCE by hand after setup: creates the timers above
+ *   - installReminderTriggers() adds only the two reminder timers (if the sync is already set up)
+ *   - testReminderMessage() sends a "reminders are connected" message to check the setup
  *
  * Script properties needed (Project Settings > Script properties):
  *   SUPABASE_URL   e.g. https://xxxx.supabase.co
@@ -15,6 +19,10 @@
  *   SYNC_TOKEN     your secret token. Treat it like a password. Anyone who
  *                  can see it can read all CRM data, so share this Sheet
  *                  as VIEW-ONLY (editors can open this script).
+ *   For reminders (Telegram):
+ *   TELEGRAM_BOT_TOKEN  from @BotFather. Also a secret.
+ *   TELEGRAM_CHAT_ID    who receives them: your own chat now, the store's later.
+ *   REMINDER_CHANNEL    optional, 'telegram' (default). Reserved for 'whatsapp'.
  *
  * Edits typed into the Sheet are overwritten on the next sync and never
  * reach the CRM. Use the CRM to change data.
@@ -242,6 +250,157 @@ function prune_(folder) {
 }
 
 // ---------------------------------------------------------------------------
+// Follow-up reminders
+// ---------------------------------------------------------------------------
+var TELEGRAM_LIMIT = 3800;   // Telegram allows 4096 characters per message
+
+// Which chat or number receives the reminders is a script property, so
+// changing it never needs a change to the CRM website.
+function props_() { return PropertiesService.getScriptProperties(); }
+
+function sendMessage_(text) {
+  var channel = props_().getProperty('REMINDER_CHANNEL') || 'telegram';
+  if (channel === 'telegram') { sendTelegram_(text); return 'telegram'; }
+  throw new Error('Unknown REMINDER_CHANNEL "' + channel + '". Use telegram.');
+}
+
+function sendTelegram_(text) {
+  var p = props_();
+  var bot = p.getProperty('TELEGRAM_BOT_TOKEN');
+  var chat = p.getProperty('TELEGRAM_CHAT_ID');
+  if (!bot || !chat) throw new Error('Set the script properties TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first.');
+  splitMessage_(text, TELEGRAM_LIMIT).forEach(function (part) {
+    var res = UrlFetchApp.fetch('https://api.telegram.org/bot' + bot + '/sendMessage', {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ chat_id: chat, text: part, disable_web_page_preview: true }),
+      muteHttpExceptions: true,
+    });
+    var code = res.getResponseCode();
+    if (code < 200 || code >= 300) {
+      // Never include the bot token (it is part of the address) in an error.
+      var detail = '';
+      try { detail = JSON.parse(res.getContentText()).description || ''; } catch (ignored) { /* not JSON */ }
+      throw new Error('Telegram refused the message (HTTP ' + code + '): ' + String(detail).slice(0, 200));
+    }
+  });
+}
+
+// Split on line breaks so no follow-up (or its note) is cut in half.
+function splitMessage_(text, limit) {
+  var parts = [];
+  var current = '';
+  text.split('\n').forEach(function (line) {
+    while (line.length > limit) {           // a single enormous line: cut it
+      if (current) { parts.push(current); current = ''; }
+      parts.push(line.slice(0, limit));
+      line = line.slice(limit);
+    }
+    // An indented line is a note belonging to the entry above: never start a message with it.
+    if (current && current.length + line.length + 1 > limit && !/^\s/.test(line)) { parts.push(current); current = ''; }
+    current = current ? current + '\n' + line : line;
+  });
+  if (current) parts.push(current);
+  return parts;
+}
+
+function clip_(text, max) {
+  text = String(text || '').replace(/\s+/g, ' ').trim();
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+}
+
+function itemLines_(item, withTime) {
+  var who = clip_(item.name, 60) || 'Unknown';
+  var line = '• ' + (withTime ? Utilities.formatDate(new Date(item.due), TIMEZONE, 'h:mm a') + '  ' : '') +
+             who + ' (' + item.kind + ')' + (item.phone ? ' · ' + item.phone : '');
+  if (!withTime) {
+    var when = Utilities.formatDate(new Date(item.due), TIMEZONE, 'd MMM');
+    line += ' · due ' + when + (item.days_late > 0 ? ' (' + item.days_late + (item.days_late === 1 ? ' day' : ' days') + ' late)' : '');
+  }
+  var out = [line];
+  if (item.note) out.push('   ' + clip_(item.note, 150));
+  return out;
+}
+
+function buildReminder_(kind, due) {
+  var day = Utilities.formatDate(new Date(), TIMEZONE, 'EEE d MMM');
+  var n = due.today_count + due.overdue_count;
+  var lines = [];
+  if (kind === 'afternoon') {
+    lines.push('Still pending, ' + day + ': ' + n + (n === 1 ? ' follow-up' : ' follow-ups'));
+  } else if (n === 0) {
+    return 'Follow-ups, ' + day + ': nothing due today and nothing overdue.';
+  } else {
+    lines.push('Follow-ups, ' + day + ': ' + n + ' to do');
+  }
+  if (due.overdue_count > 0) {
+    lines.push('', 'OVERDUE (' + due.overdue_count + ')');
+    due.overdue.forEach(function (it) { itemLines_(it, false).forEach(function (l) { lines.push(l); }); });
+    if (due.overdue_count > due.overdue.length) lines.push('…and ' + (due.overdue_count - due.overdue.length) + ' more. Open the CRM.');
+  }
+  if (due.today_count > 0) {
+    lines.push('', 'TODAY (' + due.today_count + ')');
+    due.today.forEach(function (it) { itemLines_(it, true).forEach(function (l) { lines.push(l); }); });
+    if (due.today_count > due.today.length) lines.push('…and ' + (due.today_count - due.today.length) + ' more. Open the CRM.');
+  }
+  return lines.join('\n');
+}
+
+// kind: 'morning' | 'afternoon'. force skips the once-a-day guard (manual runs).
+function remind_(kind, force) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return 'busy';
+  var p = props_();
+  var count = 0;
+  try {
+    var key = 'REMINDED_' + kind;
+    var today = Utilities.formatDate(new Date(), TIMEZONE, 'yyyy-MM-dd');
+    // A timer can fire twice or late; never send the same reminder twice a day.
+    if (!force && p.getProperty(key) === today) return 'already sent today';
+
+    var due = rpc_('reminder_due', {});
+    count = due.today_count + due.overdue_count;
+    if (kind === 'afternoon' && count === 0) {
+      rpc_('reminder_record', { p_kind: kind, p_sent: false, p_count: 0, p_channel: '', p_error: null });
+      p.setProperty(key, today);
+      return 'nothing pending';
+    }
+    var channel = sendMessage_(buildReminder_(kind, due));
+    p.setProperty(key, today);
+    rpc_('reminder_record', { p_kind: kind, p_sent: true, p_count: count, p_channel: channel, p_error: null });
+    return 'sent ' + count;
+  } catch (error) {
+    try {
+      rpc_('reminder_record', { p_kind: kind, p_sent: false, p_count: 0, p_channel: '',
+                                p_error: String(error && error.message || error).slice(0, 500) });
+    } catch (ignored) { /* nothing more we can do */ }
+    throw error;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function morningReminder() { return remind_('morning', false); }
+function afternoonReminder() { return remind_('afternoon', false); }
+// Run by hand to send right now, ignoring the once-a-day guard.
+function sendMorningNow() { return remind_('morning', true); }
+
+function testReminderMessage() {
+  sendMessage_('Test from the Dream Home Enterprises CRM: reminders are connected. You will get a summary every morning at 9 and a nudge at 4 if anything is still pending.');
+  return 'sent';
+}
+
+function installReminderTriggers() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    var f = t.getHandlerFunction();
+    if (f === 'morningReminder' || f === 'afternoonReminder') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('morningReminder').timeBased().atHour(9).nearMinute(0).everyDays(1).inTimezone(TIMEZONE).create();
+  ScriptApp.newTrigger('afternoonReminder').timeBased().atHour(16).nearMinute(0).everyDays(1).inTimezone(TIMEZONE).create();
+  return 'reminder timers installed';
+}
+
+// ---------------------------------------------------------------------------
 // One-time setup: run this by hand once
 // ---------------------------------------------------------------------------
 function installTriggers() {
@@ -249,5 +408,6 @@ function installTriggers() {
   ScriptApp.newTrigger('syncNow').timeBased().everyMinutes(5).create();
   ScriptApp.newTrigger('archiveCopy').timeBased().atHour(13).nearMinute(0).everyDays(1).inTimezone(TIMEZONE).create();
   ScriptApp.newTrigger('archiveCopy').timeBased().atHour(21).nearMinute(0).everyDays(1).inTimezone(TIMEZONE).create();
+  installReminderTriggers();
   return forceFullSync();
 }

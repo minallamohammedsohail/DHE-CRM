@@ -579,12 +579,26 @@ A feature is considered complete only when:
 
 ## 17. Current Project Status
 
-Project status: **All six build phases complete and live. Backup and history project: Phases A (edit history), B (Google Sheet mirror) and C (Backups page: download and restore) complete and live.**
+Project status: **All six build phases complete and live. Backup and history project: Phases A (edit history), B (Google Sheet mirror) and C (Backups page: download and restore) complete and live. Phase D (follow-up reminders to Telegram, then WhatsApp) built and tested, awaiting the owner's Telegram setup.**
 
 Backup and history project (approved 2026-12-01):
 - Phase A: edit history. Done (below).
 - Phase B: a view-only Google Sheet mirror in Google Drive. Done (below). Owner for now: the owner's personal Google account (minallamohammedsohail@gmail.com); to move to a business account later, repeat the setup there with a new token.
+- Phase D (approved 2026-12-02): daily follow-up reminders pushed to the store's phone, so nobody has to open the CRM. Telegram first (free, official), WhatsApp Cloud API afterwards (small per-message fee, needs a Meta business account and approved templates). Sent by the same Apps Script. Tested on the owner's own Telegram first; then the recipient is changed to the store's number or group (a script property, no website change).
 - Phase C: a Backups page to download the data as Excel and import it back (Update, or Replace everything with typed confirmation), with an automatic safety copy, all-or-nothing, owner-only. Uses SheetJS (approved). Import allowed for: minallamohammedsohail@gmail.com.
+
+Phase D: follow-up reminders (applied to the live database; code in `integrations/google-sheets-sync.gs`):
+- Database (section 10 of `db/schema.sql`): `reminder_status` (one row, readable by signed-in users for the dashboard) and token-protected functions `reminder_due` and `reminder_record`, callable only by `anon` with the same secret token as the Sheet sync. They can only read pending follow-ups and record a send. "Today" is the IST calendar day; "overdue" is before the start of today (same as the Follow-ups page). At most 100 of each list are returned; counts are always the true totals.
+- Script: 9 AM IST `morningReminder` (always sends; an all-clear line when nothing is due) and 4 PM IST `afternoonReminder` (only if something is still pending). A reminder is never sent twice in one day (a failed send can be retried). Messages are plain text, split below Telegram's limit without separating a note from its entry. Telegram errors never include the bot token. `REMINDER_CHANNEL` (default `telegram`) is where WhatsApp will plug in.
+- Script properties (secrets live only there): `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, optional `REMINDER_CHANNEL`. Setup: run `installReminderTriggers` once, then `testReminderMessage`. Manual send: `sendMorningNow`.
+- Dashboard "Follow-up reminders" card: not connected, running (last sent, channel, count), possibly stopped (no run for 27 hours), or last send failed with the error.
+- Privacy: customer names, phone numbers and notes pass through Telegram's servers.
+
+Phase D tested:
+- Database, live: signed-out visitors cannot read `reminder_status` and cannot call the functions without the token; wrong, short, empty, null and token-plus-one-character refused; run inside a rolled-back transaction with test follow-ups placed on day edges: only Pending ones counted; 23:59 yesterday is overdue, 00:00 today and 23:59 today are today, 00:00 tomorrow, Completed and Cancelled are excluded; days late correct; recording works and a wrong token is refused
+- Script in Node with Telegram simulated (database answers taken from the real function output): message content, IST times, quotes and `<b>&` kept as typed, once-a-day guard, all-clear, nothing-pending afternoon, 100 listed of 250, split without cutting entries, Telegram failure reported without the bot token and retried, missing settings, timers (exactly two, sync timers untouched)
+- Dashboard card in its states (stand-in page helpers)
+- Not observed: a real Telegram send, the 9 AM and 4 PM timers firing, the card with real data. The browser was signed out during testing.
 
 Phase C: Backups page (applied to the live database and verified):
 - `backups.html` and `js/backups.js`; SheetJS 0.20.3 loaded from `cdn.sheetjs.com` only on this page (the npm build is 0.18.5, which has known vulnerabilities)
