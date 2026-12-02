@@ -11,6 +11,7 @@
  *   - afternoonReminder() 4 PM India time: a short nudge, only if any are still pending
  *   - installTriggers() run ONCE by hand after setup: creates the timers above
  *   - installReminderTriggers() adds only the two reminder timers (if the sync is already set up)
+ *   - findChatId()        shows the chat ID to use for TELEGRAM_CHAT_ID (after messaging the bot)
  *   - testReminderMessage() sends a "reminders are connected" message to check the setup
  *
  * Script properties needed (Project Settings > Script properties):
@@ -388,6 +389,26 @@ function sendMorningNow() { return remind_('morning', true); }
 function testReminderMessage() {
   sendMessage_('Test from the Dream Home Enterprises CRM: reminders are connected. You will get a summary every morning at 9 and a nudge at 4 if anything is still pending.');
   return 'sent';
+}
+
+// Run by hand after you have sent your bot a message: shows the chat ID(s) that
+// have messaged it, so you know what to put in TELEGRAM_CHAT_ID. View the result
+// under Execution log. It prints only the ID, the chat name and the last message
+// text, never the bot token.
+function findChatId() {
+  var bot = props_().getProperty('TELEGRAM_BOT_TOKEN');
+  if (!bot) throw new Error('Set the script property TELEGRAM_BOT_TOKEN first.');
+  var res = UrlFetchApp.fetch('https://api.telegram.org/bot' + bot + '/getUpdates', { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('Telegram refused the request (HTTP ' + res.getResponseCode() + '). Check the bot token.');
+  var seen = {};
+  (JSON.parse(res.getContentText()).result || []).forEach(function (u) {
+    var m = u.message || u.channel_post || (u.my_chat_member && { chat: u.my_chat_member.chat });
+    if (m && m.chat) seen[m.chat.id] = (m.chat.type || '') + ' "' + (m.chat.title || m.chat.first_name || m.chat.username || '') + '"' + (m.text ? ' last said: ' + String(m.text).slice(0, 40) : '');
+  });
+  var ids = Object.keys(seen);
+  if (!ids.length) throw new Error('No messages found. Send your bot a message in Telegram (open the bot and tap Start), then run this again.');
+  ids.forEach(function (id) { console.log('TELEGRAM_CHAT_ID = ' + id + '   (' + seen[id] + ')'); });
+  return ids.join(', ');
 }
 
 function installReminderTriggers() {
