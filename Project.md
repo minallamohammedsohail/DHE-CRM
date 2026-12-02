@@ -579,7 +579,7 @@ A feature is considered complete only when:
 
 ## 17. Current Project Status
 
-Project status: **All six build phases complete and live. Backup and history project: Phases A (edit history), B (Google Sheet mirror) and C (Backups page: download and restore) complete and live. Phase D (follow-up reminders to Telegram, then WhatsApp) built and tested, awaiting the owner's Telegram setup.**
+Project status: **All six build phases complete and live. Backup and history project: Phases A (edit history), B (Google Sheet mirror) and C (Backups page: download and restore) complete and live. Phase D (follow-up reminders to Telegram, then WhatsApp) built and tested, owner's Telegram set up and a real summary received (2026-12-02); WhatsApp and the store's number still to do.**
 
 Backup and history project (approved 2026-12-01):
 - Phase A: edit history. Done (below).
@@ -598,7 +598,8 @@ Phase D tested:
 - Database, live: signed-out visitors cannot read `reminder_status` and cannot call the functions without the token; wrong, short, empty, null and token-plus-one-character refused; run inside a rolled-back transaction with test follow-ups placed on day edges: only Pending ones counted; 23:59 yesterday is overdue, 00:00 today and 23:59 today are today, 00:00 tomorrow, Completed and Cancelled are excluded; days late correct; recording works and a wrong token is refused
 - Script in Node with Telegram simulated (database answers taken from the real function output): message content, IST times, quotes and `<b>&` kept as typed, once-a-day guard, all-clear, nothing-pending afternoon, 100 listed of 250, split without cutting entries, Telegram failure reported without the bot token and retried, missing settings, timers (exactly two, sync timers untouched)
 - Dashboard card in its states (stand-in page helpers)
-- Not observed: a real Telegram send, the 9 AM and 4 PM timers firing, the card with real data. The browser was signed out during testing.
+- Observed by the owner (2026-12-02): the Telegram test message and a real morning summary arrived
+- Not observed: the 9 AM and 4 PM timers firing on their own, the dashboard card with real data (the browser was signed out during testing)
 
 Phase C: Backups page (applied to the live database and verified):
 - `backups.html` and `js/backups.js`; SheetJS 0.20.3 loaded from `cdn.sheetjs.com` only on this page (the npm build is 0.18.5, which has known vulnerabilities)
